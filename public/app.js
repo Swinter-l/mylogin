@@ -92,15 +92,49 @@
     btn.addEventListener('click', () => setMode(btn.dataset.goto));
   });
 
-  window.addEventListener('resize', moveIndicator);
+  // resize 时防抖处理 tab 指示器，避免频繁重排
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(moveIndicator, 150);
+  });
 
   document.querySelectorAll('.eye-toggle').forEach((btn) => {
     btn.addEventListener('click', () => {
       const input = document.getElementById(btn.dataset.target);
       if (!input) return;
       input.type = input.type === 'password' ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', String(input.type === 'text'));
     });
   });
+
+  // 注册密码强度提示：长度、字母 + 数字
+  const regPasswordInput = $('#regPassword');
+  const regPasswordHint = $('#regPasswordHint');
+  function updatePasswordHint() {
+    if (!regPasswordInput || !regPasswordHint) return;
+    const value = regPasswordInput.value;
+    const hasLetter = /[A-Za-z]/.test(value);
+    const hasDigit = /\d/.test(value);
+    if (!value) {
+      regPasswordHint.textContent = '密码至少 8 位，建议字母 + 数字组合';
+      regPasswordHint.className = 'password-hint';
+      return;
+    }
+    if (value.length < 8) {
+      regPasswordHint.textContent = `密码长度 ${value.length} / 8 位，还差 ${8 - value.length} 位`;
+      regPasswordHint.className = 'password-hint weak';
+    } else if (hasLetter && hasDigit) {
+      regPasswordHint.textContent = '密码强度不错：长度足够，且包含字母和数字';
+      regPasswordHint.className = 'password-hint strong';
+    } else {
+      regPasswordHint.textContent = '密码长度够了，建议再加上字母和数字组合更安全';
+      regPasswordHint.className = 'password-hint weak';
+    }
+  }
+  if (regPasswordInput) {
+    regPasswordInput.addEventListener('input', updatePasswordHint);
+  }
 
   loginForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -127,6 +161,7 @@
   registerForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const username = $('#regUsername').value.trim();
+    const displayName = $('#regDisplayName') ? $('#regDisplayName').value.trim() : '';
     const email = $('#regEmail').value.trim();
     const password = $('#regPassword').value;
     const confirmPassword = $('#regConfirm').value;
@@ -144,7 +179,12 @@
     try {
       const data = await api('/api/register', {
         method: 'POST',
-        body: JSON.stringify({ username, email, password }),
+        body: JSON.stringify({
+          username,
+          email,
+          password,
+          ...(displayName ? { displayName } : {}),
+        }),
       });
       toast(data.message || '注册成功', 'success');
       registerForm.reset();

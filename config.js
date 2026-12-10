@@ -25,12 +25,40 @@ function loadEnv() {
 
 loadEnv();
 
-const secret =
-  process.env.SESSION_SECRET ||
-  crypto.randomBytes(32).toString('hex');
+const nodeEnv = process.env.NODE_ENV || 'development';
+const isProduction = nodeEnv === 'production';
+
+// TRUST_PROXY：'true' -> true；纯数字 -> 跳数；其他非空字符串（如 'loopback'）原样透传；未设置/'false' -> false
+function parseTrustProxy(value) {
+  if (value === undefined || value === '' || value === 'false') return false;
+  if (value === 'true') return true;
+  if (/^\d+$/.test(value)) return Number(value);
+  return value;
+}
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+
+const secretFromEnv = process.env.SESSION_SECRET;
+if (!secretFromEnv) {
+  console.warn(
+    '[CONFIG] 警告：未设置 SESSION_SECRET，已临时生成一个随机密钥；重启后所有已登录会话都会失效，生产环境请务必在 .env 中设置一个固定且长度至少 32 个字符的 SESSION_SECRET。'
+  );
+}
+if (isProduction && (!secretFromEnv || secretFromEnv.length < 32)) {
+  const msg =
+    '生产环境下必须设置 SESSION_SECRET，且长度至少 32 个字符，请在 .env 中配置后再启动。';
+  console.error(`[CONFIG] ${msg}`);
+  throw new Error(msg);
+}
+if (secretFromEnv && secretFromEnv.length < 32) {
+  console.warn('[CONFIG] 警告：SESSION_SECRET 长度不足 32 个字符，建议改用更长的随机字符串。');
+}
+const secret = secretFromEnv || crypto.randomBytes(32).toString('hex');
 
 module.exports = {
   port: Number(process.env.PORT || 3000),
+  nodeEnv,
+  isProduction,
+  trustProxy,
   db: {
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),

@@ -10,11 +10,29 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'auth_token';
 
 app.disable('x-powered-by');
+// 信任代理时才按 TRUST_PROXY 设置，供 req.ip / Secure Cookie 判断使用
+if (config.trustProxy) {
+  app.set('trust proxy', config.trustProxy);
+}
 app.use(express.json({ limit: '16kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+      "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
+      "form-action 'self'; frame-ancestors 'none'"
+  );
+  res.setHeader(
+    'Permissions-Policy',
+    'camera=(), microphone=(), geolocation=(), payment=()'
+  );
+  // HSTS 只在生产环境下开启，避免本地开发被浏览器强制 HTTPS
+  if (config.isProduction) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
@@ -75,17 +93,25 @@ function currentUser(req) {
   return verifyToken(token);
 }
 
+// 生产环境或信任代理时才加 Secure（本地 HTTP 开发不加，否则浏览器不会保存 Cookie）
+function cookieSecureFlag() {
+  return config.isProduction || Boolean(config.trustProxy) ? '; Secure' : '';
+}
+
 function setAuthCookie(res, token) {
   res.setHeader(
     'Set-Cookie',
     `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(
       config.tokenMaxAge / 1000
-    )}`
+    )}${cookieSecureFlag()}`
   );
 }
 
 function clearAuthCookie(res) {
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecureFlag()}`
+  );
 }
 
 function publicUser(row) {
@@ -98,28 +124,76 @@ function publicUser(row) {
   };
 }
 
+// 注册成功后不再 SELECT 回填，用本地时间构造与数据库 CURRENT_TIMESTAMP 同格式的 createdAt
+function formatLocalDateTime(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
 const USERNAME_RE = /^[\w\u4e00-\u9fa5]{2,30}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** 仅对登录密码错误做计数，避免被当成注册冲突的暴力尝试 */
-const loginAttempts = new Map();
+// 用户不存在时也做一次 bcrypt.compare 用的固定 dummy hash，避免用时序泄露账号是否存在
+const DUMMY_PASSWORD_HASH =
+  '$2a$12$rIFh5x63XFM76vHg7VsXweib8kjRCpkCnZ1L4aCs/.Kmrs8g0jGFG';
+
+/* ---------------- 限流：滑动窗口 ---------------- */
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 分钟
+const LOGIN_MAX_FAILS = 8;
+const REGISTER_WINDOW_MS = 60 * 60 * 1000; // 1 小时
+const REGISTER_MAX_ATTEMPTS = 10;
+
+const loginAttempts = new Map(); // ip -> [失败时间戳]
+const registerAttempts = new Map(); // ip -> [尝试时间戳]
+
+function pruneAttempts(map, ip, windowMs, now = Date.now()) {
+  const list = map.get(ip);
+  if (!list) return [];
+  const kept = list.filter((t) => now - t < windowMs);
+  if (kept.length) map.set(ip, kept);
+  else map.delete(ip);
+  return kept;
+}
+
 function isLocked(ip) {
-  const rec = loginAttempts.get(ip);
-  if (!rec) return false;
-  if (Date.now() >= rec.until) {
-    loginAttempts.delete(ip);
-    return false;
-  }
-  return rec.fails >= 8;
+  return pruneAttempts(loginAttempts, ip, LOGIN_WINDOW_MS).length >= LOGIN_MAX_FAILS;
 }
+
 function recordLoginFail(ip) {
-  const rec = loginAttempts.get(ip) || { fails: 0, until: Date.now() + 15 * 60 * 1000 };
-  rec.fails += 1;
-  loginAttempts.set(ip, rec);
+  const list = pruneAttempts(loginAttempts, ip, LOGIN_WINDOW_MS);
+  list.push(Date.now());
+  loginAttempts.set(ip, list);
 }
+
 function clearLoginFails(ip) {
   loginAttempts.delete(ip);
 }
+
+function isRegisterLimited(ip) {
+  return (
+    pruneAttempts(registerAttempts, ip, REGISTER_WINDOW_MS).length >=
+    REGISTER_MAX_ATTEMPTS
+  );
+}
+
+function recordRegisterAttempt(ip) {
+  const list = pruneAttempts(registerAttempts, ip, REGISTER_WINDOW_MS);
+  list.push(Date.now());
+  registerAttempts.set(ip, list);
+}
+
+// 定期清理过期条目，避免 Map 无限增长；unref 让它不阻止进程退出
+const cleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [ip] of loginAttempts) pruneAttempts(loginAttempts, ip, LOGIN_WINDOW_MS, now);
+  for (const [ip] of registerAttempts)
+    pruneAttempts(registerAttempts, ip, REGISTER_WINDOW_MS, now);
+}, 5 * 60 * 1000);
+if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
 /* ---------------- API 路由 ---------------- */
 
@@ -129,6 +203,12 @@ app.get('/api/health', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/register', asyncHandler(async (req, res) => {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  if (isRegisterLimited(ip)) {
+    return send(res, 429, { error: '注册尝试次数过多，请 1 小时后再试' });
+  }
+  recordRegisterAttempt(ip);
+
   const { username, email, password, displayName } = req.body || {};
 
   if (typeof username !== 'string' || !USERNAME_RE.test(username.trim())) {
@@ -171,11 +251,14 @@ app.post('/api/register', asyncHandler(async (req, res) => {
     throw err;
   }
 
-  const [rows] = await pool.query(
-    'SELECT id, username, email, display_name, created_at FROM users WHERE id = ?',
-    [insertId]
-  );
-  const user = publicUser(rows[0]);
+  // 不再 SELECT 回填，直接用 insertId 和已清洗的字段构造返回对象，省一次数据库往返
+  const user = {
+    id: insertId,
+    username: cleanUsername,
+    email: cleanEmail,
+    displayName: cleanDisplayName,
+    createdAt: formatLocalDateTime(new Date()),
+  };
   setAuthCookie(res, signToken(user.id)); // 注册后自动登录
   return send(res, 201, { user, message: '注册成功，账号已保存到数据库' });
 }));
@@ -197,13 +280,21 @@ app.post('/api/login', asyncHandler(async (req, res) => {
   );
   const userRow = rows[0];
 
-  const isValid = userRow && (await bcrypt.compare(password, userRow.password_hash));
-  if (!isValid) {
+  // 用户不存在：也做一次 bcrypt.compare（dummy hash），再返回通用错误，避免时序泄露
+  if (!userRow) {
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
     recordLoginFail(ip);
     return send(res, 401, { error: '账号或密码错误' });
   }
+  // 账号状态检查前置：禁用账号直接返回通用 401，不验证密码、不泄露密码是否正确
   if (!userRow.status) {
-    return send(res, 403, { error: '该账号已被禁用' });
+    return send(res, 401, { error: '账号或密码错误' });
+  }
+
+  const isValid = await bcrypt.compare(password, userRow.password_hash);
+  if (!isValid) {
+    recordLoginFail(ip);
+    return send(res, 401, { error: '账号或密码错误' });
   }
 
   clearLoginFails(ip);
@@ -235,10 +326,19 @@ app.post('/api/logout', (req, res) => {
 
 /* ---------------- 静态页面 ---------------- */
 
-app.use(express.static(PUBLIC_DIR, { index: false }));
+app.use(
+  express.static(PUBLIC_DIR, {
+    index: false,
+    maxAge: '1d',
+    etag: true,
+    lastModified: true,
+  })
+);
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return send(res, 404, { error: '接口不存在' });
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'), {
+    headers: { 'Cache-Control': 'no-cache' },
+  });
 });
 
 /* ---------------- 错误处理 ---------------- */
@@ -252,12 +352,36 @@ app.use((err, req, res, next) => {
   return send(res, 500, { error: '服务器内部错误，请稍后重试' });
 });
 
-/* ---------------- 启动 ---------------- */
+/* ---------------- 启动与优雅关闭 ---------------- */
+
+let server = null;
+let shuttingDown = false;
+
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[APP] 收到 ${signal}，正在优雅关闭……`);
+  clearInterval(cleanupTimer);
+  const forceExit = setTimeout(() => process.exit(1), 10 * 1000);
+  if (typeof forceExit.unref === 'function') forceExit.unref();
+  try {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await pool.end();
+    console.log('[APP] HTTP 服务与数据库连接池已关闭');
+    process.exit(0);
+  } catch (err) {
+    console.error('[APP] 优雅关闭失败：', err && err.message ? err.message : err);
+    process.exit(1);
+  }
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
 (async () => {
   try {
     await initDatabase();
-    app.listen(config.port, '0.0.0.0', () => {
+    server = app.listen(config.port, '0.0.0.0', () => {
       console.log(`[APP] 服务已启动: http://localhost:${config.port}`);
     });
   } catch (err) {
