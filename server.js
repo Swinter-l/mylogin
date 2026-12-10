@@ -324,6 +324,176 @@ app.post('/api/logout', (req, res) => {
   return send(res, 200, { message: '已退出登录' });
 });
 
+/* ---------------- AI 聊天（DeepSeek 云端 API） ---------------- */
+// 密钥只在后端 .env 里，前端永远拿不到；未登录调接口直接 401
+// 聊天记录按 user_id 存 MySQL chat_messages 表，下次登录可接着看
+
+const CHAT_WINDOW_MS = 60 * 60 * 1000; // 1 小时
+const CHAT_MAX_MESSAGES = 30; // 每用户每小时最多 30 条
+const CHAT_MAX_LENGTH = 2000; // 单条消息最多 2000 字符
+const CHAT_CONTEXT_MESSAGES = 20; // 发给模型时最多带最近 20 条（10 轮对话）
+const chatAttempts = new Map(); // userId -> [发送时间戳]
+
+async function requireAuthUser(req) {
+  const session = currentUser(req);
+  if (!session) return null;
+  const [rows] = await pool.query(
+    'SELECT id, username, email, display_name, status, created_at FROM users WHERE id = ? LIMIT 1',
+    [session.uid]
+  );
+  const row = rows[0];
+  if (!row || !row.status) return null;
+  return publicUser(row);
+}
+
+function isChatLimited(userId) {
+  return pruneAttempts(chatAttempts, userId, CHAT_WINDOW_MS).length >= CHAT_MAX_MESSAGES;
+}
+
+function recordChatAttempt(userId) {
+  const list = pruneAttempts(chatAttempts, userId, CHAT_WINDOW_MS);
+  list.push(Date.now());
+  chatAttempts.set(userId, list);
+}
+
+async function callDeepSeek(messages) {
+  const { apiKey, baseUrl, model } = config.deepseek;
+  if (!apiKey) {
+    const err = new Error('未配置 DEEPSEEK_API_KEY');
+    err.status = 503;
+    throw err;
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60 * 1000);
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.7,
+        max_tokens: 1024,
+      }),
+      signal: controller.signal,
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      /* 忽略非 JSON 响应 */
+    }
+    if (!res.ok) {
+      const err = new Error(
+        (data && data.error && data.error.message) || `DeepSeek 请求失败（${res.status}）`
+      );
+      err.status = 502;
+      throw err;
+    }
+    const reply =
+      data &&
+      data.choices &&
+      data.choices[0] &&
+      data.choices[0].message &&
+      typeof data.choices[0].message.content === 'string'
+        ? data.choices[0].message.content.trim()
+        : '';
+    if (!reply) throw new Error('DeepSeek 未返回有效回复');
+    return reply;
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      const timeoutErr = new Error('DeepSeek 请求超时，请稍后重试');
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.get('/api/chat/history', asyncHandler(async (req, res) => {
+  const user = await requireAuthUser(req);
+  if (!user) return send(res, 401, { error: '未登录或会话已过期' });
+  const [rows] = await pool.query(
+    'SELECT id, role, content, created_at FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT 50',
+    [user.id]
+  );
+  return send(res, 200, {
+    messages: rows.map((row) => ({
+      id: row.id,
+      role: row.role,
+      content: row.content,
+      createdAt: row.created_at,
+    })),
+  });
+}));
+
+app.post('/api/chat', asyncHandler(async (req, res) => {
+  const user = await requireAuthUser(req);
+  if (!user) return send(res, 401, { error: '未登录或会话已过期' });
+  if (!config.deepseek.apiKey) {
+    return send(res, 503, { error: 'AI 聊天未配置，请在 .env 中设置 DEEPSEEK_API_KEY 后重启服务' });
+  }
+  const { message } = req.body || {};
+  if (typeof message !== 'string' || !message.trim()) {
+    return send(res, 400, { error: '请输入要发送的消息' });
+  }
+  if (message.trim().length > CHAT_MAX_LENGTH) {
+    return send(res, 400, { error: `单条消息最多 ${CHAT_MAX_LENGTH} 个字符` });
+  }
+  if (isChatLimited(user.id)) {
+    return send(res, 429, { error: 'AI 聊天发送过于频繁，请 1 小时后再试' });
+  }
+
+  const cleanMessage = message.trim();
+  // 先存用户消息，再调模型；模型失败时用户消息仍保留，便于重试时带上上下文
+  const [userResult] = await pool.query(
+    'INSERT INTO chat_messages (user_id, role, content) VALUES (?, ?, ?)',
+    [user.id, 'user', cleanMessage]
+  );
+  recordChatAttempt(user.id);
+
+  let reply;
+  try {
+    const [history] = await pool.query(
+      'SELECT role, content FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+      [user.id, CHAT_CONTEXT_MESSAGES]
+    );
+    const context = history.reverse().map((row) => ({ role: row.role, content: row.content }));
+    reply = await callDeepSeek(context);
+  } catch (err) {
+    console.error('[CHAT] DeepSeek 请求失败：', err && err.message ? err.message : err);
+    if (err && err.status === 503) return send(res, 503, { error: err.message });
+    return send(res, 502, { error: 'AI 服务暂时不可用，请稍后重试' });
+  }
+
+  const [assistantResult] = await pool.query(
+    'INSERT INTO chat_messages (user_id, role, content) VALUES (?, ?, ?)',
+    [user.id, 'assistant', reply]
+  );
+  return send(res, 200, {
+    reply,
+    message: {
+      id: assistantResult.insertId,
+      role: 'assistant',
+      content: reply,
+      createdAt: formatLocalDateTime(new Date()),
+    },
+    userMessageId: userResult.insertId,
+  });
+}));
+
+app.delete('/api/chat/history', asyncHandler(async (req, res) => {
+  const user = await requireAuthUser(req);
+  if (!user) return send(res, 401, { error: '未登录或会话已过期' });
+  await pool.query('DELETE FROM chat_messages WHERE user_id = ?', [user.id]);
+  return send(res, 200, { message: '聊天记录已清空' });
+}));
+
 /* ---------------- 静态页面 ---------------- */
 
 app.use(

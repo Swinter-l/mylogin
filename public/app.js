@@ -80,6 +80,96 @@
     $('#infoCreated').textContent = String(user.createdAt || '').replace('T', ' ').slice(0, 19);
     authShell.classList.add('hidden');
     dashboard.classList.remove('hidden');
+    loadChatHistory();
+  }
+
+  /* ---------- AI 聊天：登录后可见，记录存后端 MySQL ---------- */
+  const chatMessagesEl = $('#chatMessages');
+  const chatForm = $('#chatForm');
+  const chatInput = $('#chatInput');
+  const chatSendBtn = $('#chatSendBtn');
+  const clearChatBtn = $('#clearChatBtn');
+  let chatLoaded = false;
+
+  function renderChatMessage(role, content) {
+    if (!chatMessagesEl) return;
+    const empty = chatMessagesEl.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    const div = document.createElement('div');
+    div.className = `chat-msg ${role === 'user' ? 'user' : 'assistant'}`;
+    div.textContent = content; // 用 textContent 渲染，避免 AI 回复里的 HTML 被执行
+    chatMessagesEl.appendChild(div);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    return div;
+  }
+
+  function showChatEmpty() {
+    if (!chatMessagesEl || chatMessagesEl.children.length) return;
+    const div = document.createElement('div');
+    div.className = 'chat-empty';
+    div.textContent = '还没有聊天记录，输入第一条消息开始吧。';
+    chatMessagesEl.appendChild(div);
+  }
+
+  async function loadChatHistory() {
+    if (!chatMessagesEl || chatLoaded) return;
+    chatLoaded = true;
+    try {
+      const data = await api('/api/chat/history');
+      chatMessagesEl.innerHTML = '';
+      (data.messages || []).forEach((msg) => renderChatMessage(msg.role, msg.content));
+      showChatEmpty();
+    } catch {
+      // 未配置 DeepSeek 或加载失败时也不影响登录页，只显示提示
+      chatMessagesEl.innerHTML = '';
+      showChatEmpty();
+    }
+  }
+
+  if (chatForm) {
+    chatForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = chatInput.value.trim();
+      if (!text) return;
+      chatInput.value = '';
+      renderChatMessage('user', text);
+      const typing = renderChatMessage('assistant', '正在思考…');
+      if (typing) typing.classList.add('typing');
+      chatSendBtn.disabled = true;
+      chatInput.disabled = true;
+      try {
+        const data = await api('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({ message: text }),
+        });
+        if (typing) typing.remove();
+        renderChatMessage('assistant', data.reply || '');
+      } catch (err) {
+        if (typing) typing.remove();
+        toast(err.message);
+        if (String(err.message).includes('未登录')) {
+          dashboard.classList.add('hidden');
+          authShell.classList.remove('hidden');
+        }
+      } finally {
+        chatSendBtn.disabled = false;
+        chatInput.disabled = false;
+        chatInput.focus();
+      }
+    });
+  }
+
+  if (clearChatBtn) {
+    clearChatBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/chat/history', { method: 'DELETE' });
+        if (chatMessagesEl) chatMessagesEl.innerHTML = '';
+        showChatEmpty();
+        toast('聊天记录已清空', 'success');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
   }
 
   /* ---------- 事件绑定 ---------- */
@@ -204,6 +294,8 @@
     }
     dashboard.classList.add('hidden');
     authShell.classList.remove('hidden');
+    chatLoaded = false;
+    if (chatMessagesEl) chatMessagesEl.innerHTML = '';
     $('#loginAccount').value = '';
     $('#loginPassword').value = '';
     setMode('login');

@@ -74,4 +74,11 @@ module.exports = {
   },
   sessionSecret: secret,
   tokenMaxAge: 7 * 24 * 60 * 60 * 1000, // 7 天
+  // DeepSeek 云端 API（AI 聊天用）：密钥只放 .env，绝不提交、不返回给前端
+  // 未配置时服务仍可启动，登录/注册正常，/api/chat 会返回 503 并提示配置
+  deepseek: {
+    apiKey: process.env.DEEPSEEK_API_KEY || '',
+    baseUrl: (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, ''),
+    model: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
+  },
 };
