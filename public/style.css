@@ -260,6 +260,10 @@ body {
   transition: color 0.2s;
 }
 .eye-toggle:hover { color: var(--primary); }
+
+.password-hint { margin: -8px 0 18px; font-size: 12px; color: var(--muted); }
+.password-hint.weak { color: var(--danger); }
+.password-hint.strong { color: var(--success); }
 .eye-toggle svg { width: 17px; height: 17px; margin: 0; }
 
 .submit-btn {
