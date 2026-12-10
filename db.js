@@ -18,6 +18,18 @@ CREATE TABLE IF NOT EXISTS users (
   PRIMARY KEY (id),
   UNIQUE KEY uq_users_username (username),
   UNIQUE KEY uq_users_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- AI 聊天记录：只存登录用户自己的消息，按 user_id 隔离
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id    BIGINT UNSIGNED NOT NULL,
+  role       ENUM('user', 'assistant') NOT NULL,
+  content    TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_chat_user_created (user_id, created_at),
+  CONSTRAINT fk_chat_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 `;
 
@@ -25,7 +37,7 @@ async function initDatabase() {
   const conn = await pool.getConnection();
   try {
     await conn.query(INIT_SQL);
-    console.log(`[DB] 已连接 MySQL ${config.db.host}:${config.db.port}/${config.db.database}，users 表就绪`);
+    console.log(`[DB] 已连接 MySQL ${config.db.host}:${config.db.port}/${config.db.database}，users / chat_messages 表就绪`);
   } finally {
     conn.release();
   }

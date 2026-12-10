@@ -11,6 +11,19 @@
 - bcrypt 密码哈希、参数化查询、登录失败限流、签名 Cookie 会话
 - 表单校验与错误提示
 - 启动后自动建表（`usedatas.users`）
+- 登录后 AI 聊天：调用 DeepSeek 云端 API，聊天记录按用户存 MySQL（`chat_messages`）
+
+## v1.2 更新说明
+
+登录后新增 AI 聊天页，向后兼容 v1.1，登录/注册 API 和字段未变：
+
+- 前端：登录成功后的页面新增聊天区，消息列表 + 输入框 + 发送按钮；用 `textContent` 渲染消息，避免 AI 回复里的 HTML 被执行；登录后自动加载历史记录，退出后清空本地显示。
+- 后端：新增 `POST /api/chat`、`GET /api/chat/history`、`DELETE /api/chat/history`，全部要求登录（未登录返回 401）。
+- DeepSeek：后端用 `fetch` 调 `https://api.deepseek.com/chat/completions`（模型默认 `deepseek-chat`，60 秒超时），API Key 只在后端 `.env` 里，前端拿不到；未配置时服务仍可启动，聊天接口返回 503 并提示配置。
+- 记录：每次对话的用户消息和 AI 回复都写入 `chat_messages` 表，按 `user_id` 隔离；发给模型时最多带最近 20 条（10 轮）做上下文。
+- 限流：每用户每小时最多 30 条聊天，单条最多 2000 字符。
+- 配置：`.env.example` 新增 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`。
+- 版本升到 1.2.0。
 
 ## v1.1 更新说明
 
@@ -44,13 +57,16 @@
    cp .env.example .env
    ```
 
-3. 启动服务：
+3. 配置 DeepSeek（AI 聊天用，可选）：
+   在 `.env` 里填入 `DEEPSEEK_API_KEY=你的密钥`，不填也能启动和登录，只是聊天会提示未配置。
+
+4. 启动服务：
 
    ```bash
    npm start
    ```
 
-4. 浏览器访问 `http://localhost:3000`。
+5. 浏览器访问 `http://localhost:3000`，登录后在页面下方用 AI 聊天。
 
 ## 数据库表结构
 
@@ -67,6 +83,16 @@
 | `last_login_at` | 最后登录时间 |
 | `created_at` / `updated_at` | 创建/更新时间 |
 
+首次启动还会创建 `chat_messages` 表（AI 聊天记录，若不存在）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 主键，自增 |
+| `user_id` | 所属用户 ID，外键关联 `users(id)`，删号级联删除 |
+| `role` | `user` / `assistant` |
+| `content` | 消息内容 |
+| `created_at` | 创建时间 |
+
 ## API
 
 | 方法 | 路径 | 说明 |
@@ -76,6 +102,9 @@
 | `POST` | `/api/login` | 登录 |
 | `GET` | `/api/me` | 获取当前登录用户 |
 | `POST` | `/api/logout` | 退出登录 |
+| `GET` | `/api/chat/history` | 获取当前用户的聊天记录（需登录） |
+| `POST` | `/api/chat` | 发送一条聊天消息，返回 DeepSeek 回复（需登录） |
+| `DELETE` | `/api/chat/history` | 清空当前用户的聊天记录（需登录） |
 
 ## 安全提醒
 

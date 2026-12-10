@@ -1,8 +1,8 @@
 {
   "name": "user-login-system",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "登录注册系统，账号数据持久化到本地 MySQL 的 usedatas 库",
+  "description": "登录注册系统，账号数据持久化到本地 MySQL 的 usedatas 库；登录后可用 DeepSeek AI 聊天，记录存 MySQL",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

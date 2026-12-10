@@ -361,6 +361,59 @@ body {
 .logout-btn:hover { background: #e2e8f0; color: var(--ink); }
 .dash-foot { margin: 20px 0 0; font-size: 11px; color: #94a3b8; }
 
+/* ---------- 登录后 AI 聊天 ---------- */
+.chat-card {
+  margin-top: 22px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 16px;
+  background: #fbfcfe;
+}
+.chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.chat-head h3 { margin: 0; font-size: 15px; }
+.chat-clear {
+  appearance: none; border: 0; background: transparent;
+  color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+  font-family: inherit; padding: 4px 6px;
+}
+.chat-clear:hover { color: var(--danger); }
+.chat-hint { margin: 8px 0 12px; font-size: 12px; color: var(--muted); }
+.chat-messages {
+  display: flex; flex-direction: column; gap: 8px;
+  min-height: 120px; max-height: 320px; overflow-y: auto;
+  padding: 4px 2px;
+}
+.chat-empty { font-size: 12.5px; color: #94a3b8; text-align: center; padding: 28px 0; }
+.chat-msg {
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-msg.user { align-self: flex-end; background: var(--primary); color: #fff; border-bottom-right-radius: 4px; }
+.chat-msg.assistant { align-self: flex-start; background: #eef2ff; color: var(--ink); border-bottom-left-radius: 4px; }
+.chat-msg.typing { color: var(--muted); }
+.chat-form { display: flex; gap: 8px; margin-top: 12px; }
+.chat-form input {
+  flex: 1; min-width: 0;
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; font-size: 13px; font-family: inherit;
+  background: #fff; color: var(--ink); outline: 0;
+}
+.chat-form input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.11); }
+.chat-send {
+  appearance: none; border: 0; flex: none;
+  padding: 0 16px; height: 40px; border-radius: 10px;
+  background: linear-gradient(100deg, var(--primary), var(--violet));
+  color: #fff; font-size: 13px; font-weight: 650; cursor: pointer; font-family: inherit;
+}
+.chat-send:disabled { opacity: 0.7; cursor: not-allowed; }
+.chat-foot { margin: 10px 0 0; font-size: 11px; color: #94a3b8; text-align: center; }
+
 /* ---------- 提示条 ---------- */
 .toast {
   position: fixed;

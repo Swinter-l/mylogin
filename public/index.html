@@ -181,6 +181,28 @@
       </dl>
 
       <button type="button" class="logout-btn" id="logoutBtn">退出登录</button>
+
+      <!-- 登录后 AI 聊天：只登录后可见，消息经后端转发给 DeepSeek -->
+      <section class="chat-card" aria-label="AI 聊天">
+        <div class="chat-head">
+          <h3>AI 聊天</h3>
+          <button type="button" class="chat-clear" id="clearChatBtn">清空记录</button>
+        </div>
+        <p class="chat-hint">已登录才能聊天，记录只保存在你自己的数据库里。</p>
+        <div class="chat-messages" id="chatMessages" aria-live="polite"></div>
+        <form id="chatForm" class="chat-form">
+          <input
+            type="text"
+            id="chatInput"
+            placeholder="输入消息，按发送或回车…"
+            maxlength="2000"
+            autocomplete="off"
+          />
+          <button type="submit" class="chat-send" id="chatSendBtn">发送</button>
+        </form>
+        <p class="chat-foot">由 DeepSeek 云端 API 回复；每小时最多 30 条。</p>
+      </section>
+
       <p class="dash-foot">数据已存入本地 MySQL · usedatas.users</p>
     </div>
   </section>
